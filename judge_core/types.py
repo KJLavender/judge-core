@@ -25,6 +25,9 @@ class Question(BaseModel):
             raise ValueError(f"choice question {self.key!r} needs criteria as {{option: description}}")
         if self.kind == "score" and not (isinstance(self.criteria, list) and 2 <= len(self.criteria) <= 10):
             raise ValueError(f"score question {self.key!r} needs 2-10 ordered levels")
+        if self.kind == "noul" and self.criteria is not None:
+            if not isinstance(self.criteria, dict) or not set(self.criteria) <= {"true", "false"}:
+                raise ValueError(f"noul question {self.key!r} may only have 'true' and 'false' criteria")
         return self
 
     @property
@@ -56,6 +59,8 @@ class Answer(BaseModel):
     probabilities: dict[str, float] | None = None
     # noul: max(p, 1-p); choice/score: probability of the chosen value unless the backend reports otherwise
     confidence: float
+    # score only: the backend's own expected level (e.g. 1.6), when it reports one
+    level: float | None = None
 
     @classmethod
     def noul(cls, p: float) -> Answer:
@@ -63,13 +68,14 @@ class Answer(BaseModel):
         return cls(kind="noul", value=p, probabilities={"true": p, "false": 1 - p}, confidence=max(p, 1 - p))
 
     @classmethod
-    def from_probs(cls, kind: Kind, probs: dict[str, float], confidence: float | None = None) -> Answer:
+    def from_probs(cls, kind: Kind, probs: dict[str, float], confidence: float | None = None,
+                   level: float | None = None) -> Answer:
         total = sum(probs.values()) or 1.0
         probs = {k: v / total for k, v in probs.items()}
         top = max(probs, key=probs.get)  # type: ignore[arg-type]
         value: str | int = int(top) if kind == "score" else top
         return cls(kind=kind, value=value, probabilities=probs,
-                   confidence=probs[top] if confidence is None else confidence)
+                   confidence=probs[top] if confidence is None else confidence, level=level)
 
     @property
     def top_prob(self) -> float:
@@ -78,12 +84,20 @@ class Answer(BaseModel):
         assert self.probabilities is not None
         return max(self.probabilities.values())
 
+    @property
+    def expected_level(self) -> float:
+        """score only: a position between levels, finer than `value` (which is the most likely level)."""
+        if self.level is not None:
+            return self.level
+        return sum(int(k) * p for k, p in (self.probabilities or {}).items())
+
 
 class JudgeResult(BaseModel):
     judge: str
     answers: dict[str, Answer] = Field(default_factory=dict)  # a backend may answer only some questions
     latency_ms: float = 0.0
     cost_usd: float = 0.0
+    model: str = ""  # the model that answered; Policy.model_thresholds matches on it
     raw: dict[str, Any] = Field(default_factory=dict)
 
 

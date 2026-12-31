@@ -3,9 +3,13 @@
 The CLI exposes no logprobs, so the model reports a probability distribution itself.
 Treat it as uncalibrated and fit a calibrator like any other backend.
 
+Calibrators and thresholds are fitted on the exact prompt below, so changing its wording means fitting them again.
+An app with a prompt of its own can write a small judge around `claude_cli_runner`.
+
 Env:
-  OPSJUDGE_LLM_MODEL   default claude-sonnet-5-5
-  OPSJUDGE_LLM_EFFORT  default medium
+  JUDGE_LLM_MODEL   default claude-sonnet-5-5
+  JUDGE_LLM_EFFORT  default medium
+  (OPSJUDGE_LLM_MODEL and OPSJUDGE_LLM_EFFORT are the older names; they still work and win if both are set.)
 """
 
 from __future__ import annotations
@@ -20,6 +24,16 @@ from typing import Callable
 from ..types import Answer, JudgeError, JudgeRequest, JudgeResult, Question
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
+
+
+def _env(name: str, default: str) -> str:
+    return os.environ.get(f"OPSJUDGE_{name}") or os.environ.get(f"JUDGE_{name}") or default
+
+
+def llm_model() -> str:
+    """The model the LLM tier uses unless one is passed in."""
+    return _env("LLM_MODEL", DEFAULT_MODEL)
+
 
 SYSTEM_PROMPT = """You are a fast, careful classifier inside an automated pipeline.
 You receive a STATE (facts already extracted by preprocessing) and a set of named QUESTIONS.
@@ -62,8 +76,8 @@ def build_prompt(req: JudgeRequest) -> str:
 
 def claude_cli_runner(model: str | None = None, effort: str | None = None, timeout: int = 300) -> Runner:
     exe = shutil.which("claude")
-    model = model or os.environ.get("OPSJUDGE_LLM_MODEL", DEFAULT_MODEL)
-    effort = effort or os.environ.get("OPSJUDGE_LLM_EFFORT", "medium")
+    model = model or llm_model()
+    effort = effort or _env("LLM_EFFORT", "medium")
 
     def run(system: str, user: str, schema: dict) -> dict:
         if not exe:
@@ -75,6 +89,8 @@ def claude_cli_runner(model: str | None = None, effort: str | None = None, timeo
             proc = subprocess.run(cmd, input=user, capture_output=True, text=True, encoding="utf-8", timeout=timeout)
         except subprocess.TimeoutExpired as e:
             raise JudgeError("claude CLI timed out") from e
+        except OSError as e:  # e.g. the schema for very many questions exceeds the command-line limit
+            raise JudgeError(f"claude CLI could not start: {e}") from e
         try:
             out = json.loads(proc.stdout)
         except json.JSONDecodeError as e:

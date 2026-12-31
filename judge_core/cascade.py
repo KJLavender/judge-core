@@ -4,6 +4,7 @@ questions; answers are calibrated per (policy, judge) before thresholds are appl
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -12,11 +13,21 @@ from .calibration import Calibrator, apply
 from .judges.human import HumanQueue
 from .policy import Policy
 from .store import Store
-from .types import Answer, Judge, JudgeError, JudgeRequest, State
+from .types import Answer, Judge, JudgeError, JudgeRequest, Question, State
+
+
+@dataclass
+class Item:
+    """One question to decide. Use it when a policy is asked about several things in the same state
+    (e.g. every sentence of a message); otherwise `Cascade.run` builds the items itself."""
+    policy: Policy
+    question: Question | None = None  # default: the policy's own question, keyed by the item's key
+    context: dict[str, Any] = field(default_factory=dict)  # stored with the human-queue entry
 
 
 class Decision(BaseModel):
     policy_id: str
+    key: str = ""          # the item decided; same as policy_id unless one policy is asked several times
     status: str            # decided | queued | fallback | unscored | unrouted | unprocessed
     decision: Any = None   # final value (bool for noul, option for choice, level index for score)
     decided_by: str | None = None
@@ -28,9 +39,9 @@ class Decision(BaseModel):
     cost_usd: float = 0.0
 
 
-def verdict(p: Policy, a: Answer) -> tuple[bool, Any]:
+def verdict(p: Policy, a: Answer, model: str = "") -> tuple[bool, Any]:
     """Is this (calibrated) answer confident enough to stop here? Returns (accept, decision value)."""
-    th = p.thresholds
+    th = p.thresholds_for(model)
     if p.kind == "noul":
         pt = float(a.value)
         if th.yes_if_above is not None and pt >= th.yes_if_above:
@@ -43,6 +54,8 @@ def verdict(p: Policy, a: Answer) -> tuple[bool, Any]:
     if p.role == "ranking":  # ranking never gates on a threshold
         return True, a.value
     if str(a.value) in p.escalate_options:
+        return False, None
+    if th.min_confidence is not None and a.confidence < th.min_confidence:
         return False, None
     need = th.option_thresholds.get(str(a.value), th.accept_if_above)
     if need is None or a.top_prob >= need:
@@ -88,62 +101,76 @@ class Cascade:
                 raise ValueError(f"policy {p.id!r} needs judges {missing}")
 
     def run(self, state: State, policy_ids: list[str] | None = None, context: dict | None = None) -> dict[str, Decision]:
-        pending = [self.policies[i] for i in (policy_ids or list(self.policies))]
-        out = {p.id: Decision(policy_id=p.id, status="pending") for p in pending}
-        order = _tier_order(pending)
+        """Ask each policy once about `state`."""
+        return self.run_items(state, {i: Item(self.policies[i], context=context or {})
+                                      for i in (policy_ids or list(self.policies))})
+
+    def run_items(self, state: State, items: dict[str, Item]) -> dict[str, Decision]:
+        """Ask any number of questions about `state`, keyed by the caller. A policy may appear more than once."""
+        questions = {}
+        for key, it in items.items():
+            q = it.question or it.policy.to_question()
+            questions[key] = q if q.key == key else q.model_copy(update={"key": key})
+        pending = list(items)
+        out = {k: Decision(policy_id=it.policy.id, key=k, status="pending") for k, it in items.items()}
         input_hash = JudgeRequest(state=state, questions=[]).input_hash()
 
-        for tier in order:
-            todo = [p for p in pending if tier in p.tiers]
+        for tier in _tier_order([it.policy for it in items.values()]):
+            todo = [k for k in pending if tier in items[k].policy.tiers]
             if not todo:
                 continue
-            req = JudgeRequest(state=state, questions=[p.to_question() for p in todo])
+            req = JudgeRequest(state=state, questions=[questions[k] for k in todo])
             judge = self.judges[tier]
             t0 = time.perf_counter()
             try:
-                res = judge.judge(req, context) if isinstance(judge, HumanQueue) else judge.judge(req)
+                if isinstance(judge, HumanQueue):
+                    res = judge.judge(req, {k: items[k].context for k in todo})
+                else:
+                    res = judge.judge(req)
             except JudgeError as e:
-                for p in todo:
-                    d = out[p.id]
+                for k in todo:
+                    d = out[k]
                     d.path.append(tier)
                     d.tiers.append({"judge": tier, "error": str(e)})
                     d.latency_ms += (time.perf_counter() - t0) * 1000
                 continue
-            for p in todo:
-                d = out[p.id]
+            for k in todo:
+                p, d = items[k].policy, out[k]
                 d.path.append(tier)
                 d.latency_ms += res.latency_ms
                 d.cost_usd += res.cost_usd / len(todo)
-                raw_ans = res.answers.get(p.id)
+                raw_ans = res.answers.get(k)
                 if raw_ans is None:
                     entry = {"judge": tier, "answer": None}
                     if tier == "human":
-                        entry["queued_id"] = res.raw.get("queued", {}).get(p.id)
+                        entry["queued_id"] = res.raw.get("queued", {}).get(k)
                         d.status = "queued"
                     d.tiers.append(entry)
                     continue
                 cal = self.calibrators.get((p.id, tier))
                 ans = apply(cal, raw_ans) if cal else raw_ans
-                ok, value = verdict(p, ans) if tier not in ("rule", "human") else (True, _decision_value(p, ans))
-                group = None if ok or tier in ("rule", "human") else group_verdict(p, raw_ans, tier, self.calibrators)
+                final = tier in ("rule", "human")
+                ok, value = (True, _decision_value(p, ans)) if final else verdict(p, ans, res.model)
+                group = None if ok or final else group_verdict(p, raw_ans, tier, self.calibrators)
                 d.tiers.append({"judge": tier, "raw": raw_ans.model_dump(), "calibrated": cal is not None,
                                 "answer": ans.model_dump(), "accepted": ok}
+                               | ({"model": res.model} if res.model else {})
                                | ({"group": group} if group else {}))
                 if group and group["accepted"]:
                     d.status, d.decision, d.decided_by = "decided", group["option"], tier
                     d.confidence, d.basis = group["p"], group["name"]
                 elif ok:
                     d.status, d.decision, d.decided_by, d.confidence = "decided", value, tier, ans.top_prob
-            pending = [p for p in pending if out[p.id].status != "decided"]
+            pending = [k for k in pending if out[k].status != "decided"]
             if not pending:
                 break
 
-        for p in pending:
-            d = out[p.id]
-            d.status, d.decision = exhausted(p, d.status)
+        for k in pending:
+            d = out[k]
+            d.status, d.decision = exhausted(items[k].policy, d.status)
         for d in out.values():
             self.store.log_decision(d.policy_id, input_hash, d.decision, d.decided_by or d.status,
-                                    d.path, d.tiers, d.latency_ms, d.cost_usd)
+                                    d.path, d.tiers, d.latency_ms, d.cost_usd, d.key)
         return out
 
 

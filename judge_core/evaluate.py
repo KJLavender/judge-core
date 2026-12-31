@@ -8,6 +8,7 @@ import numpy as np
 from pydantic import BaseModel
 
 from . import calibration as cal
+from .cascade import Decision
 from .types import Answer, Judge, JudgeError, JudgeRequest, Question
 
 
@@ -120,6 +121,20 @@ def compare(results: dict[str, list[Prediction]], golds: dict[str, Any]) -> dict
                 "b_fixes_a": float(1 - eb[ea == 1].mean()) if (ea == 1).any() else None,
             }
     return {"backends": table, "pairs": pairs}
+
+
+def rescue_rate(decisions: list[Decision], golds: dict[str, Any], first: str = "jev", second: str = "llm") -> dict:
+    """What the second tier did with the cases the first was unsure about. golds: {item key: label}.
+    rescued = it overruled the first tier's leaning and was right; broke = overruled and was wrong."""
+    n = {"rescued": 0, "broke": 0, "agreed": 0}
+    for d in decisions:
+        tiers = {t["judge"]: t for t in d.tiers if t.get("answer")}
+        if d.key not in golds or first not in tiers or second not in tiers or tiers[first]["accepted"]:
+            continue
+        a, b = (predicted_value(Answer.model_validate(tiers[t]["answer"])) for t in (first, second))
+        n["agreed" if a == b else "rescued" if b == golds[d.key] else "broke"] += 1
+    total = sum(n.values())
+    return {"n": total} | {k: v / total if total else 0.0 for k, v in n.items()}
 
 
 def learning_curve(fit: Callable[[list[dict]], Judge], question: Question, train: list[dict], test: list[dict],

@@ -7,11 +7,11 @@ import pytest
 
 from judge_core.judges.human import HumanQueue
 from judge_core.judges.jev import JevJudge, build_payload
-from judge_core.judges.llm import LLMJudge, build_schema
+from judge_core.judges.llm import DEFAULT_MODEL, LLMJudge, build_schema, llm_model
 from judge_core.judges.rule import RuleJudge
 from judge_core.policy import Rule
 from judge_core.store import Store
-from judge_core.types import JudgeError, JudgeRequest, JudgeResult, Question
+from judge_core.types import Answer, JudgeError, JudgeRequest, JudgeResult, Question
 
 QUESTIONS = [
     Question(key="is_outage", kind="noul", instructions="Are users affected?"),
@@ -127,3 +127,69 @@ def test_local_llama_server_needs_no_key_and_costs_nothing():
     res = jev.judge(REQ)
     assert captured["auth"] is None and res.cost_usd == 0
     assert res.answers["team"].value == "db"
+
+
+def test_jev_reports_model_and_expected_level():
+    res = make_backends()[0]["jev"].judge(REQ)
+    assert res.model == "jev-latest" and res.answers["severity"].expected_level == 2
+    assert Answer.from_probs("score", {"0": 0.5, "1": 0.5}).expected_level == pytest.approx(0.5)
+
+
+def flaky(statuses: list, calls: list):
+    def handler(request: httpx.Request) -> httpx.Response:
+        s = statuses[len(calls)]
+        calls.append(s)
+        if isinstance(s, Exception):
+            raise s
+        return jev_transport({}).handle_request(request) if s == 200 else httpx.Response(s, headers={"retry-after": "0"})
+    return httpx.MockTransport(handler)
+
+
+@pytest.mark.parametrize("statuses,retries,ok,n_calls", [
+    ([429, httpx.ConnectError("refused"), 200], 4, True, 3),
+    ([429, 200], 0, False, 1),                       # off by default
+    ([503, 503, 503], 2, False, 3),                  # gives up
+    ([401, 200], 4, False, 1),                       # a bad key does not get better
+    ([httpx.ReadTimeout("slow"), 200], 4, False, 1),  # neither does a request that is too slow
+])
+def test_jev_retries(monkeypatch, statuses, retries, ok, n_calls):
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    calls: list = []
+    jev = JevJudge(api_key="k", transport=flaky(statuses, calls), max_retries=retries)
+    if ok:
+        assert jev.judge(REQ).answers["team"].value == "db"
+    else:
+        with pytest.raises(JudgeError):
+            jev.judge(REQ)
+    assert len(calls) == n_calls
+
+
+@pytest.mark.parametrize("body", [b"<html>proxy error</html>", b"[]", b'{"answers": null}'])
+def test_jev_bad_body_becomes_judge_error(body):
+    jev = JevJudge(api_key="k", transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body)))
+    with pytest.raises(JudgeError):
+        jev.judge(REQ)
+
+
+def test_llm_that_cannot_start_becomes_judge_error(monkeypatch):
+    def boom(*a, **k):
+        raise OSError("command line too long")
+    monkeypatch.setattr("shutil.which", lambda name: "claude")
+    monkeypatch.setattr("subprocess.run", boom)
+    with pytest.raises(JudgeError):
+        LLMJudge().judge(REQ)
+
+
+def test_llm_model_env(monkeypatch):
+    monkeypatch.delenv("OPSJUDGE_LLM_MODEL", raising=False)
+    monkeypatch.delenv("JUDGE_LLM_MODEL", raising=False)
+    assert llm_model() == DEFAULT_MODEL
+    monkeypatch.setenv("JUDGE_LLM_MODEL", "sonnet")
+    assert llm_model() == "sonnet"
+    monkeypatch.setenv("OPSJUDGE_LLM_MODEL", "haiku")
+    assert llm_model() == "haiku"
+
+
+def test_noul_criteria_keys_are_checked():
+    with pytest.raises(ValueError):
+        Question(key="x", kind="noul", instructions="?", criteria={"maybe": "y"})

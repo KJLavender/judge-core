@@ -16,7 +16,8 @@ class HumanQueue:
     def __init__(self, store: Store):
         self.store = store
 
-    def judge(self, req: JudgeRequest, context: dict | None = None) -> JudgeResult:
+    def judge(self, req: JudgeRequest, contexts: dict[str, dict] | None = None) -> JudgeResult:
+        """`contexts` holds extra information per question key, stored for the reviewer."""
         t0 = time.perf_counter()
         h = req.input_hash()
         answers, queued = {}, {}
@@ -25,6 +26,6 @@ class HumanQueue:
             if found:
                 answers[q.key] = make_answer(q, label)
             else:
-                queued[q.key] = self.store.enqueue(q.key, h, req.state, q.model_dump(), context or {})
+                queued[q.key] = self.store.enqueue(q.key, h, req.state, q.model_dump(), (contexts or {}).get(q.key, {}))
         return JudgeResult(judge=self.name, answers=answers,
                            latency_ms=(time.perf_counter() - t0) * 1000, raw={"queued": queued})

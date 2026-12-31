@@ -13,7 +13,7 @@ from typing import Any
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS decisions (
   id INTEGER PRIMARY KEY, ts REAL, policy_id TEXT, input_hash TEXT,
-  decision TEXT, decided_by TEXT, path TEXT, tiers TEXT, latency_ms REAL, cost_usd REAL
+  decision TEXT, decided_by TEXT, path TEXT, tiers TEXT, latency_ms REAL, cost_usd REAL, item TEXT
 );
 CREATE TABLE IF NOT EXISTS review_queue (
   id INTEGER PRIMARY KEY, ts REAL, policy_id TEXT, input_hash TEXT, state TEXT, question TEXT,
@@ -40,16 +40,21 @@ class Store:
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        if "item" not in {r["name"] for r in self.db.execute("PRAGMA table_info(decisions)")}:
+            self.db.execute("ALTER TABLE decisions ADD COLUMN item TEXT")  # database from before items existed
+            self.db.commit()
 
     # --- audit ---
     @_locked
     def log_decision(self, policy_id: str, input_hash: str, decision: Any, decided_by: str,
-                     path: list[str], tiers: list[dict], latency_ms: float, cost_usd: float) -> int:
+                     path: list[str], tiers: list[dict], latency_ms: float, cost_usd: float,
+                     item: str | None = None) -> int:
         cur = self.db.execute(
-            "INSERT INTO decisions (ts, policy_id, input_hash, decision, decided_by, path, tiers, latency_ms, cost_usd)"
-            " VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO decisions (ts, policy_id, input_hash, decision, decided_by, path, tiers, latency_ms, cost_usd,"
+            " item) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (time.time(), policy_id, input_hash, json.dumps(decision, ensure_ascii=False), decided_by,
-             json.dumps(path), json.dumps(tiers, ensure_ascii=False), latency_ms, cost_usd))
+             json.dumps(path), json.dumps(tiers, ensure_ascii=False), latency_ms, cost_usd,
+             item or policy_id))
         self.db.commit()
         return cur.lastrowid  # type: ignore[return-value]
 

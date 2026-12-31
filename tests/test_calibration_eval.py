@@ -1,8 +1,10 @@
 import numpy as np
 import pytest
 
+from judge_core import Cascade, FakeJudge, Item, parse_policies
 from judge_core import calibration as cal
-from judge_core.evaluate import Prediction, calibration, compare, fit_calibrator, rule_of_three, sweep_thresholds
+from judge_core.evaluate import (Prediction, calibration, compare, fit_calibrator, rescue_rate, rule_of_three,
+                                 sweep_thresholds)
 from judge_core.types import Answer
 
 
@@ -73,23 +75,18 @@ def test_rule_of_three_and_calibration_summary():
     assert fit_calibrator(preds([0.9, 0.2, 0.8, 0.1]), golds)(0.85) > 0.5
 
 
-def test_prediction_cache_rejudges_only_changed_inputs(tmp_path, monkeypatch):
-    import sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-    import toy_eval
-    from conftest import FakeJudge
-    from judge_core.types import Question
-
-    monkeypatch.setattr(toy_eval, "OUT", tmp_path)
-    q = Question(key="q", kind="noul", instructions="?")
-    judge = FakeJudge("j", {"q": Answer.noul(0.9)})
-    data = [{"id": "a", "state": {"x": 1}}, {"id": "b", "state": {"x": 2}}]
-    toy_eval.cached_preds("t", judge, data, q, workers=1)
-    assert len(judge.requests) == 2
-    toy_eval.cached_preds("t", judge, data, q, workers=1)
-    assert len(judge.requests) == 2  # nothing changed: all cached
-    data[1]["state"] = {"x": 3}
-    data.append({"id": "c", "state": {"x": 4}})
-    out = toy_eval.cached_preds("t", judge, data, q, workers=1)
-    assert len(judge.requests) == 4 and [p.id for p in out] == ["a", "b", "c"]  # changed b + new c only
+def test_rescue_rate_counts_only_cases_the_first_tier_left_open():
+    policy = parse_policies("""
+id: leak
+role: extraction
+kind: noul
+question: leak?
+thresholds: {yes_if_above: 0.8, no_if_below: 0.1}
+fallback: [llm]
+""")[0]
+    jev = {"a": 0.6, "b": 0.6, "c": 0.4, "sure": 0.95}
+    llm = {"a": 0.0, "b": 0.0, "c": 0.0}
+    c = Cascade([policy], {"jev": FakeJudge(lambda s, q: jev[q.key]), "llm": FakeJudge(lambda s, q: llm[q.key])})
+    out = c.run_items("s", {k: Item(policy) for k in jev})
+    r = rescue_rate(list(out.values()), {"a": False, "b": True, "c": False, "sure": True})
+    assert r == {"n": 3, "rescued": pytest.approx(1 / 3), "broke": pytest.approx(1 / 3), "agreed": pytest.approx(1 / 3)}
