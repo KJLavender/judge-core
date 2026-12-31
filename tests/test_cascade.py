@@ -84,6 +84,7 @@ def test_all_questions_of_a_tier_go_out_in_one_request():
     assert [q.key for q in judges["llm"].requests[0].questions] == ["leak#0", "leak#1"]
     assert out["leak#1"].decision is False and out["leak#1"].policy_id == "leak"
     assert out["urgency"].decision == 2
+    assert out["leak#0"].tiers[0]["cost_usd"] == 0 and "latency_ms" in out["leak#0"].tiers[1]
 
 
 def test_items_can_change_the_text_and_the_options():

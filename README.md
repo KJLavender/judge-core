@@ -28,7 +28,7 @@ The code started inside ops-judge. office-judge had its own copy with a differen
 It is not on PyPI. Install a tagged version from GitHub (Python 3.11 or newer):
 
 ```bash
-pip install "judge-core @ https://github.com/KJLavender/judge-core/archive/refs/tags/v0.1.0.tar.gz"
+pip install "judge-core @ https://github.com/KJLavender/judge-core/archive/refs/tags/v0.1.1.tar.gz"
 ```
 
 ## Use it
@@ -95,7 +95,7 @@ A model that says 0.9 is not always right nine times out of ten. `judge_core.cal
 
 | Variable | Default | |
 | --- | --- | --- |
-| `TYPESAFE_API_KEY` | | needed for a remote decision model |
+| `TYPESAFE_API_KEY` | | needed unless the decision model runs on this machine or your local network |
 | `JEV_BASE_URL` | `https://api.typesafe.ai/v1/systemone` | point it at a local llama.cpp server to use an open model |
 | `JEV_MODEL` | `jev-latest` | |
 | `JEV_TIMEOUT` | `10` | seconds |
@@ -108,7 +108,7 @@ The older names `OPSJUDGE_LLM_MODEL` and `OPSJUDGE_LLM_EFFORT` still work.
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest -q      # 46 tests, no network needed
+python -m pytest -q      # 53 tests, no network needed
 ```
 
 ## License

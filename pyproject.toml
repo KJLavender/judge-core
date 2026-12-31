@@ -1,6 +1,6 @@
 [project]
 name = "judge-core"
-version = "0.1.0"
+version = "0.1.1"
 description = "Ask cheap judges first and expensive ones only when unsure: rules -> decision model -> LLM -> person, with calibration and an audit log"
 readme = "README.md"
 license = { file = "LICENSE" }

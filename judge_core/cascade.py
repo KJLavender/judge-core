@@ -139,9 +139,10 @@ class Cascade:
                 d.path.append(tier)
                 d.latency_ms += res.latency_ms
                 d.cost_usd += res.cost_usd / len(todo)
+                spent = {"latency_ms": res.latency_ms, "cost_usd": res.cost_usd / len(todo)}
                 raw_ans = res.answers.get(k)
                 if raw_ans is None:
-                    entry = {"judge": tier, "answer": None}
+                    entry = {"judge": tier, "answer": None} | spent
                     if tier == "human":
                         entry["queued_id"] = res.raw.get("queued", {}).get(k)
                         d.status = "queued"
@@ -153,7 +154,7 @@ class Cascade:
                 ok, value = (True, _decision_value(p, ans)) if final else verdict(p, ans, res.model)
                 group = None if ok or final else group_verdict(p, raw_ans, tier, self.calibrators)
                 d.tiers.append({"judge": tier, "raw": raw_ans.model_dump(), "calibrated": cal is not None,
-                                "answer": ans.model_dump(), "accepted": ok}
+                                "answer": ans.model_dump(), "accepted": ok} | spent
                                | ({"model": res.model} if res.model else {})
                                | ({"group": group} if group else {}))
                 if group and group["accepted"]:

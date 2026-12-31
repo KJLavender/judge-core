@@ -4,7 +4,7 @@ The same API is served locally by llama.cpp's `llama-server` (/v1/systemone, sin
 decision models such as Kev, Laya and Julia-1: point JEV_BASE_URL at it, no key needed.
 
 Env:
-  TYPESAFE_API_KEY   required for remote URLs
+  TYPESAFE_API_KEY   required unless the server is on this machine or the local network
   JEV_BASE_URL       default https://api.typesafe.ai/v1/systemone
   JEV_MODEL          default jev-latest (local llama-server ignores it)
   JEV_TIMEOUT        seconds, default 10
@@ -12,9 +12,9 @@ Env:
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
-import re
 import time
 
 import httpx
@@ -24,7 +24,15 @@ from ..types import Answer, JudgeError, JudgeRequest, JudgeResult, Question
 DEFAULT_URL = "https://api.typesafe.ai/v1/systemone"
 PRICE_PER_MTOK_INPUT = 0.042  # output tokens are free
 RETRY_STATUS = {429, 502, 503, 504, 529}
-LOCAL_URL = re.compile(r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/")
+
+
+def is_own_server(url: str) -> bool:
+    """This machine or the local network: needs no key and costs nothing."""
+    host = httpx.URL(url).host
+    try:
+        return ipaddress.ip_address(host).is_private  # includes loopback
+    except ValueError:
+        return "." not in host or host.endswith((".local", ".internal"))
 
 
 def build_payload(req: JudgeRequest, model: str) -> dict:
@@ -70,7 +78,7 @@ class JevJudge:
 
     @property
     def is_local(self) -> bool:
-        return bool(LOCAL_URL.match(self.url))
+        return is_own_server(self.url)
 
     def judge(self, req: JudgeRequest) -> JudgeResult:
         if not self.api_key and not self.is_local:

@@ -28,7 +28,7 @@ judge-core 是一個小型 Python 函式庫，給需要做很多小判斷的程�
 沒有放上 PyPI。從 GitHub 安裝指定版本（需要 Python 3.11 以上）：
 
 ```bash
-pip install "judge-core @ https://github.com/KJLavender/judge-core/archive/refs/tags/v0.1.0.tar.gz"
+pip install "judge-core @ https://github.com/KJLavender/judge-core/archive/refs/tags/v0.1.1.tar.gz"
 ```
 
 ## 使用方式
@@ -95,7 +95,7 @@ decisions = cascade.run_items(message, items)
 
 | 變數 | 預設值 | |
 | --- | --- | --- |
-| `TYPESAFE_API_KEY` | | 使用遠端決策模型時需要 |
+| `TYPESAFE_API_KEY` | | 決策模型不在本機或區網時需要 |
 | `JEV_BASE_URL` | `https://api.typesafe.ai/v1/systemone` | 指到本機的 llama.cpp server 就能用開源模型 |
 | `JEV_MODEL` | `jev-latest` | |
 | `JEV_TIMEOUT` | `10` | 秒 |
@@ -108,7 +108,7 @@ decisions = cascade.run_items(message, items)
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest -q      # 46 個測試，不需要網路
+python -m pytest -q      # 53 個測試，不需要網路
 ```
 
 ## 授權

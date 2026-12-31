@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from judge_core.judges.human import HumanQueue
-from judge_core.judges.jev import JevJudge, build_payload
+from judge_core.judges.jev import JevJudge, build_payload, is_own_server
 from judge_core.judges.llm import DEFAULT_MODEL, LLMJudge, build_schema, llm_model
 from judge_core.judges.rule import RuleJudge
 from judge_core.policy import Rule
@@ -193,3 +193,13 @@ def test_llm_model_env(monkeypatch):
 def test_noul_criteria_keys_are_checked():
     with pytest.raises(ValueError):
         Question(key="x", kind="noul", instructions="?", criteria={"maybe": "y"})
+
+
+@pytest.mark.parametrize("url,own", [
+    ("http://localhost:8080/v1/systemone", True), ("http://[::1]:8080/v1/systemone", True),
+    ("http://192.168.0.16:8195/v1/systemone", True), ("http://kev:8080/v1/systemone", True),
+    ("https://api.typesafe.ai/v1/systemone", False), ("http://8.8.8.8/v1/systemone", False),
+    ("https://localhost.evil.com/v1/systemone", False),
+])
+def test_only_own_servers_go_without_a_key(url, own):
+    assert is_own_server(url) is own
