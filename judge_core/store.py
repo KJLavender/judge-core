@@ -80,6 +80,14 @@ class Store:
         return row["id"]
 
     @_locked
+    def reopen(self, policy_id: str, input_hash: str, question: dict) -> None:
+        """Ask again: the stored label no longer fits the question (e.g. its option was removed)."""
+        self.db.execute("UPDATE review_queue SET status='pending', label=NULL, labeled_at=NULL, question=?"
+                        " WHERE policy_id=? AND input_hash=?",
+                        (json.dumps(question, ensure_ascii=False), policy_id, input_hash))
+        self.db.commit()
+
+    @_locked
     def pending(self, policy_id: str | None = None) -> list[dict]:
         sql, args = "SELECT * FROM review_queue WHERE status='pending'", ()
         if policy_id:

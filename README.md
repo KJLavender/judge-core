@@ -78,6 +78,8 @@ items = {f"s{i}": Item(policy, policy.to_question(text=f"{policy.question}\n\n{s
 decisions = cascade.run_items(message, items)
 ```
 
+A person's answer normally counts only for the exact same message. To reuse it when the same sentence turns up in another message, give the item a `review_key`, here `Item(policy, question, review_key=sentence)`. The earlier answer is then used before any judge is asked, and the sentence is never queued twice.
+
 ### Thresholds
 
 - `accept_if_above` looks at the probability of the chosen option. `option_thresholds` sets a different bar for single options.
