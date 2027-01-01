@@ -12,6 +12,10 @@ Kind = Literal["noul", "choice", "score"]
 State = Union[str, dict, list]
 
 
+def text_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
 class Question(BaseModel):
     key: str
     kind: Kind
@@ -49,7 +53,7 @@ class JudgeRequest(BaseModel):
         return json.dumps(self.state, ensure_ascii=False, sort_keys=True)
 
     def input_hash(self) -> str:
-        return hashlib.sha256(self.state_text().encode("utf-8")).hexdigest()[:16]
+        return text_hash(self.state_text())
 
 
 class Answer(BaseModel):

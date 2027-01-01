@@ -13,7 +13,7 @@ from .calibration import Calibrator, apply
 from .judges.human import HumanQueue
 from .policy import Policy
 from .store import Store
-from .types import Answer, Judge, JudgeError, JudgeRequest, Question, State
+from .types import Answer, Judge, JudgeError, JudgeRequest, Question, State, text_hash
 
 
 @dataclass
@@ -23,6 +23,14 @@ class Item:
     policy: Policy
     question: Question | None = None  # default: the policy's own question, keyed by the item's key
     context: dict[str, Any] = field(default_factory=dict)  # stored with the human-queue entry
+    # Names the thing being decided when it can come back inside another state, e.g. the same sentence in
+    # another message. A person's earlier answer for it then settles the item before any judge is asked.
+    review_key: str | None = None
+
+    @property
+    def review_slot(self) -> tuple[str, str] | None:
+        """Where the human queue files this item (policy id, hash); None: under its key and the whole state."""
+        return None if self.review_key is None else (self.policy.id, text_hash(self.review_key))
 
 
 class Decision(BaseModel):
@@ -114,6 +122,20 @@ class Cascade:
         pending = list(items)
         out = {k: Decision(policy_id=it.policy.id, key=k, status="pending") for k, it in items.items()}
         input_hash = JudgeRequest(state=state, questions=[]).input_hash()
+        slots = {k: it.review_slot for k, it in items.items() if it.review_slot}
+        human = self.judges.get("human")
+        if isinstance(human, HumanQueue):
+            for k, slot in slots.items():
+                ans = human.reviewed(questions[k], slot)
+                if ans is None:
+                    continue
+                d = out[k]
+                d.path.append("human")
+                d.tiers.append({"judge": "human", "raw": ans.model_dump(), "calibrated": False, "answer": ans.model_dump(),
+                                "accepted": True, "latency_ms": 0.0, "cost_usd": 0.0})
+                d.status, d.decision, d.decided_by = "decided", _decision_value(items[k].policy, ans), "human"
+                d.confidence = ans.top_prob
+                pending.remove(k)
 
         for tier in _tier_order([it.policy for it in items.values()]):
             todo = [k for k in pending if tier in items[k].policy.tiers]
@@ -124,14 +146,15 @@ class Cascade:
             t0 = time.perf_counter()
             try:
                 if isinstance(judge, HumanQueue):
-                    res = judge.judge(req, {k: items[k].context for k in todo})
+                    res = judge.judge(req, {k: items[k].context for k in todo}, slots)
                 else:
                     res = judge.judge(req)
-            except JudgeError as e:
+            except Exception as e:  # any crash counts as an outage, so the next tier or fail_mode still applies
+                error = str(e) if isinstance(e, JudgeError) else f"{type(e).__name__}: {e}"
                 for k in todo:
                     d = out[k]
                     d.path.append(tier)
-                    d.tiers.append({"judge": tier, "error": str(e)})
+                    d.tiers.append({"judge": tier, "error": error})
                     d.latency_ms += (time.perf_counter() - t0) * 1000
                 continue
             for k in todo:

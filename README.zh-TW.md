@@ -78,6 +78,8 @@ items = {f"s{i}": Item(policy, policy.to_question(text=f"{policy.question}\n\n{s
 decisions = cascade.run_items(message, items)
 ```
 
+人工的答案平常只對一模一樣的訊息有效。如果希望同一句話出現在別的訊息時也沿用，就替 item 加上 `review_key`，這裡是 `Item(policy, question, review_key=sentence)`。這樣會先用之前的答案，不再問任何判斷器，同一句話也不會重複排進佇列。
+
 ### 門檻
 
 - `accept_if_above` 看的是所選選項的機率。`option_thresholds` 可以替個別選項設不同的門檻。

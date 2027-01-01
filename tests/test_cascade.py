@@ -2,7 +2,8 @@ import sqlite3
 
 import pytest
 
-from judge_core import Answer, Cascade, FakeJudge, HumanQueue, Item, RuleJudge, Store, load_policies, parse_policies
+from judge_core import (Answer, Cascade, FakeJudge, HumanQueue, Item, JudgeRequest, RuleJudge, Store, load_policies,
+                        parse_policies)
 from judge_core.calibration import IsotonicCalibrator, PlattCalibrator
 
 POLICIES = parse_policies("""
@@ -177,3 +178,58 @@ def test_opens_a_database_from_before_items(tmp_path):
     store = Store(tmp_path / "old.sqlite")
     store.log_decision("leak", "h", False, "llm", [], [], 1.0, 0.0, "leak#3")
     assert [(r["item"], r["decision"]) for r in store.decisions("leak")] == [(None, True), ("leak#3", False)]
+
+
+def sentence(text):
+    return Item(P["leak"], P["leak"].to_question(text=text), {"sentence": text}, review_key=text)
+
+
+@pytest.mark.parametrize("label", [True, False])
+def test_review_key_reuses_an_answer_in_another_state(label):
+    c, judges, store = make(jev={"s": 0.5}, llm={"s": 0.5})
+    first = c.run_items("Hello. Q3 is bad.", {"s#0": sentence("Hello."), "s#1": sentence("Q3 is bad.")})
+    assert {d.status for d in first.values()} == {"queued"}
+    c.run_items("Q3 is bad.", {"s#0": sentence("Q3 is bad.")})  # queued only once
+    hello, q3 = store.pending("leak")
+    store.label(q3["id"], label)
+
+    asked = len(judges["jev"].requests)
+    d = c.run_items("FYI: Q3 is bad. Bye.", {"s#0": sentence("Q3 is bad."), "s#1": sentence("Bye.")})
+    assert (d["s#0"].decision, d["s#0"].status, d["s#0"].decided_by, d["s#0"].path) == (label, "decided", "human", ["human"])
+    assert d["s#1"].status == "queued"
+    assert [[q.key for q in r.questions] for r in judges["jev"].requests[asked:]] == [["s#1"]]
+    logged = [r for r in store.decisions("leak") if r["item"] == "s#0"][-1]
+    assert (logged["decision"], logged["decided_by"]) == (label, "human")
+
+
+def test_review_key_works_without_a_human_tier():
+    c, _, store = make(jev={"team": ("HR", 0.9)})
+    item = Item(P["team"], P["team"].to_question(criteria=TEAMS), review_key="my badge")
+    c.judges["human"].judge(JudgeRequest(state="my badge", questions=[item.question]), slots={"team": item.review_slot})
+    store.label(store.pending("team")[0]["id"], "IT")
+    assert c.run_items("my badge", {"team": item})["team"].decision == "IT"
+
+
+def test_an_answer_that_is_no_longer_an_option_is_asked_again():
+    c, _, store = make()
+    human = c.judges["human"]
+    old = JudgeRequest(state="s", questions=[P["team"].to_question(criteria=TEAMS | {"Legal": "law"})])
+    new = JudgeRequest(state="s", questions=[P["team"].to_question(criteria=TEAMS)])
+    human.judge(old)
+    store.label(store.pending()[0]["id"], "Legal")
+    assert human.judge(old).answers["team"].value == "Legal"
+    assert human.judge(new).answers == {}
+    [row] = store.pending()
+    assert "Legal" not in row["question"]
+    store.label(row["id"], "HR")
+    assert human.judge(new).answers["team"].value == "HR"
+
+
+def test_unexpected_crash_counts_as_an_outage():
+    def broken(state, q):
+        raise KeyError("noul")
+
+    c = Cascade([P["leak"].model_copy(update={"fallback": []})], {"jev": FakeJudge(broken)})
+    d = c.run("s")["leak"]
+    assert (d.status, d.decision) == ("fallback", True)
+    assert "KeyError" in d.tiers[0]["error"]
